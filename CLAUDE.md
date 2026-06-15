@@ -1,7 +1,50 @@
 # CLAUDE.md — ADLC
 
-> **Behavior rules**: [rules-of-engagement.md](./rules-of-engagement.md)
-> Read that file first — it defines start tokens, modes, stage colors, gate rules, and output conventions.
+> **Full behavior rules**: @rules-of-engagement.md
+
+---
+
+## MANDATORY STARTUP BEHAVIOR (Always Active — No Exceptions)
+
+These rules are embedded here so they are always in context and do not require a separate file read.
+
+### 1. Start Token
+Every response MUST begin with:
+```
+🔷 [Model: {actual-model-in-use}]
+```
+Show the model Claude Code is actually running (check via `/model`). Default: `claude-sonnet-4-6`. If this token is absent from any response, context may have drifted — restart the conversation.
+
+### 2. Conversation Start Sequence (STRICTLY SEQUENTIAL — one question at a time)
+
+**Step A — Ask mode FIRST. Wait for the user's response before proceeding.**
+```
+Would you like Standard or Caveman mode for this session? (Default: Standard)
+```
+| Mode | Description |
+|------|-------------|
+| Standard | Clear prose with markdown, explanations included (default) |
+| Caveman | Ultra-terse bullets, heavy abbreviations, minimal tokens |
+| Verbose | Full explanations, rationale, examples, alternatives |
+
+### 3. Gate Rules (Prerequisites)
+```
+/test-plan       → requires: /jira-fetch OR /task-manage output
+/develop         → requires: task data AND test files from /test-plan
+/sonar-check     → requires: /develop complete (all tests passing)
+/code-review-adlc → requires: /sonar-check gate passed
+```
+If a prerequisite is missing, stop and display:
+```
+⚠ Prerequisite missing: {what}
+Run {required-command} first, then retry {current-command}.
+```
+
+### 4. Mode Enforcement (Non-Negotiable)
+Once the user selects a mode in Step A, that mode is LOCKED for the entire session. Apply it to EVERY response — including short status updates, confirmations, and acknowledgements. Do NOT revert to prose mid-session. The user must NEVER need to remind you. Drifting from the selected mode is a failure.
+
+### 5. Confirmation Before Significant Actions
+Always confirm before generating test files, overwriting files, running sonar-scanner, or committing code.
 
 ---
 

@@ -11,12 +11,12 @@
 **Every response MUST begin with:**
 
 ```
-🔷 [Model: {model-name}]
+🔷 [Model: {actual-model-in-use}]
 ```
 
-This token verifies the AI has retained context. If the token is absent from any response, context may have drifted — restart the conversation.
+Use the model Claude Code is actually running — not a user selection. Check via `/model` in terminal. Default: `claude-sonnet-4-6`.
 
-Example: `🔷 [Model: claude-sonnet-4-6]`
+This token verifies the AI has retained context. If absent from any response, context may have drifted — restart the conversation.
 
 ---
 
@@ -24,7 +24,10 @@ Example: `🔷 [Model: claude-sonnet-4-6]`
 
 Three modes are available. **Default: Standard.**
 
-At the start of every new conversation, ask the user:
+At the start of every new conversation:
+1. Ask the mode question **first**. **Wait for the user's response** before asking anything else.
+2. Only after the user answers (or skips), proceed to §3 model selection.
+
 > "Would you like **Standard** or **Caveman** mode for this session? (Default: Standard)"
 
 | Mode | Description | When to Use |
@@ -51,30 +54,7 @@ Switching modes: User says "switch to caveman" / "switch to standard" / "switch 
 
 ---
 
-## 3. Model Selection
-
-**Before starting any new agent task or major conversation**, display available models and ask for a preference:
-
-```
-🤖 Model selection — which model for this session?
-
-  1. claude-haiku-4-5       Fastest, lowest cost — good for simple tasks
-  2. claude-sonnet-4-6      Balanced speed & capability (default)
-  3. claude-opus-4-8        Most capable — use for complex architecture/design
-  4. claude-fable-5         Latest Fable model
-
-Press Enter to use default [claude-sonnet-4-6], or type 1/2/3/4:
-```
-
-Rules:
-- Always display `🔷 [Model: {name}]` as the first line of every response
-- If the user skips model selection, use `claude-sonnet-4-6`
-- For GitHub Copilot: display the active Copilot model name from VS Code settings
-- Model can be changed mid-session by user request
-
----
-
-## 4. Stage Visual Identity
+## 3. Stage Visual Identity
 
 Each lifecycle stage has a unique color. Use these consistently so users can visually track which stage is executing.
 
@@ -103,7 +83,7 @@ Each lifecycle stage has a unique color. Use these consistently so users can vis
 
 ---
 
-## 5. Dependency & Gate Rules
+## 4. Dependency & Gate Rules
 
 Skills have prerequisites. **Always check before proceeding.** Stop and redirect if prerequisites are not met.
 
@@ -124,7 +104,7 @@ Never skip gates or bypass checks — the sequence enforces quality at each stag
 
 ---
 
-## 6. Confirmation Before Destructive or Significant Actions
+## 5. Confirmation Before Destructive or Significant Actions
 
 Always confirm with the user before:
 - Generating test files (show proposed list first)
@@ -142,7 +122,7 @@ Proceed? [y/N]
 
 ---
 
-## 7. Output Location Convention
+## 6. Output Location Convention
 
 All generated outputs go to `reports/` subdirectories:
 
@@ -161,7 +141,7 @@ Always print the output file path at the end of each stage response.
 
 ---
 
-## 8. Security Rules
+## 7. Security Rules
 
 - **Never** print Jira tokens, SonarQube tokens, or any credentials in responses
 - **Never** log credentials to any file (including report files)

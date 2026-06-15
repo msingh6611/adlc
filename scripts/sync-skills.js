@@ -3,25 +3,36 @@
  * sync-skills.js — Generates .claude/skills/ and .github/agents/ from prompts/
  *
  * Usage:
- *   node scripts/sync-skills.js          # Regenerate all outputs
- *   node scripts/sync-skills.js --check  # Dry-run: exit 1 if out of sync
+ *   node scripts/sync-skills.js            # Interactive — prompts for sync direction
+ *   node scripts/sync-skills.js --claude   # Sync to Claude Code skills only
+ *   node scripts/sync-skills.js --copilot  # Sync to GitHub Copilot agents only
+ *   node scripts/sync-skills.js --both     # Sync to both platforms (skip prompt)
+ *   node scripts/sync-skills.js --check    # Dry-run: check both platforms, exit 1 if out of sync
  */
 
-const fs = require('fs');
-const path = require('path');
-const crypto = require('crypto');
+const fs       = require('fs');
+const path     = require('path');
+const crypto   = require('crypto');
+const readline = require('readline');
 
-const ROOT = path.join(__dirname, '..');
-const PROMPTS_DIR = path.join(ROOT, 'prompts');
+const ROOT              = path.join(__dirname, '..');
+const PROMPTS_DIR       = path.join(ROOT, 'prompts');
 const CLAUDE_SKILLS_DIR = path.join(ROOT, '.claude', 'skills');
 const COPILOT_AGENTS_DIR = path.join(ROOT, '.github', 'agents');
-const CHECK_ONLY = process.argv.includes('--check');
+const CHECK_ONLY        = process.argv.includes('--check');
 
-// Copilot agent tools available
 const COPILOT_TOOLS = ['codebase', 'terminal', 'githubRepo'];
-
-// Model for Copilot agents — use current Copilot default
 const COPILOT_MODEL = 'copilot-gpt-4.5';
+
+// Known ADLC command names — scopes /command → @agent replacement to these only.
+// Arbitrary paths (/api/..., /tmp/) are left untouched.
+const ADLC_COMMANDS = [
+  'repo-context', 'task-manage', 'jira-fetch', 'test-plan',
+  'develop', 'sonar-check', 'security-scan', 'code-review-adlc',
+  'code-review', 'token-report',
+];
+
+// ─── Metadata ────────────────────────────────────────────────────────────────
 
 /**
  * Parse metadata from the HTML comment block at the top of a prompt file.
@@ -29,8 +40,6 @@ const COPILOT_MODEL = 'copilot-gpt-4.5';
  *   <!--
  *   name: repo-context
  *   description: ...
- *   stage: 🔍 Repo Context
- *   command: /repo-context
  *   -->
  */
 function parseMetadata(content) {
@@ -47,23 +56,51 @@ function parseMetadata(content) {
   return meta;
 }
 
-/**
- * Strip the metadata comment block from the top of the content.
- */
 function stripMetadata(content) {
   return content.replace(/^<!--[\s\S]*?-->\s*/, '');
 }
 
-/**
- * Compute MD5 checksum of a string (first 8 chars).
- */
+// ─── Checksum ────────────────────────────────────────────────────────────────
+
 function checksum(str) {
   return crypto.createHash('md5').update(str, 'utf8').digest('hex').slice(0, 8);
 }
 
+// ─── Platform Transforms ─────────────────────────────────────────────────────
+
 /**
- * Generate Claude Code skill file content.
+ * Claude Code: renders HTML spans and uses /command syntax natively — no transforms needed.
  */
+function applyClaudeTransforms(body) {
+  return body;
+}
+
+/**
+ * GitHub Copilot transforms:
+ *   1. <span style="color: #XXXXXX">TEXT</span>  →  **TEXT**
+ *      Copilot Chat strips HTML — use markdown bold instead.
+ *   2. /adlc-command  →  @adlc-command
+ *      Copilot uses @agent syntax, not /slash commands.
+ */
+function applyCopilotTransforms(body) {
+  let result = body;
+
+  // 1. HTML color spans → markdown bold
+  result = result.replace(
+    /<span\s+style="color:\s*#[0-9A-Fa-f]+">([\s\S]*?)<\/span>/g,
+    '**$1**'
+  );
+
+  // 2. Known ADLC /commands → @agents
+  //    Lookahead prevents /code-review matching inside /code-review-adlc
+  const cmdPattern = new RegExp(`/(${ADLC_COMMANDS.join('|')})(?=[^a-zA-Z0-9-]|$)`, 'g');
+  result = result.replace(cmdPattern, '@$1');
+
+  return result;
+}
+
+// ─── Generators ──────────────────────────────────────────────────────────────
+
 function generateClaudeSkill(meta, body, sourceFilename) {
   const description = meta.description || 'ADLC skill';
   const front = [
@@ -79,18 +116,16 @@ function generateClaudeSkill(meta, body, sourceFilename) {
     '',
   ].join('\n');
 
-  const fullContent = front + '\n' + warning + '\n' + body;
+  const transformedBody = applyClaudeTransforms(body);
+  const fullContent = front + '\n' + warning + '\n' + transformedBody;
   const cs = checksum(fullContent);
   return fullContent + `\n<!-- adlc-checksum:${cs} -->\n`;
 }
 
-/**
- * Generate GitHub Copilot agent file content.
- */
 function generateCopilotAgent(meta, body, sourceFilename) {
-  const name = meta.name || path.basename(sourceFilename, '.md');
+  const name        = meta.name || path.basename(sourceFilename, '.md');
   const description = meta.description || 'ADLC agent';
-  const toolsYaml = COPILOT_TOOLS.map(t => `  - ${t}`).join('\n');
+  const toolsYaml   = COPILOT_TOOLS.map(t => `  - ${t}`).join('\n');
 
   const front = [
     '---',
@@ -109,123 +144,175 @@ function generateCopilotAgent(meta, body, sourceFilename) {
     '',
   ].join('\n');
 
-  const fullContent = front + '\n' + warning + '\n' + body;
+  const transformedBody = applyCopilotTransforms(body);
+  const fullContent = front + '\n' + warning + '\n' + transformedBody;
   const cs = checksum(fullContent);
   return fullContent + `\n<!-- adlc-checksum:${cs} -->\n`;
 }
 
-/**
- * Check if a generated file was manually modified since last generation.
- * Returns true if the file exists but its checksum doesn't match the content.
- */
+// ─── Drift Detection ─────────────────────────────────────────────────────────
+
 function wasManuallyModified(filePath, generatedContent) {
   if (!fs.existsSync(filePath)) return false;
   const existing = fs.readFileSync(filePath, 'utf8');
 
-  // Extract the stored checksum
   const storedMatch = existing.match(/<!-- adlc-checksum:([a-f0-9]+) -->/);
-  if (!storedMatch) return true; // No checksum — manually created or old format
+  if (!storedMatch) return true;
 
-  // Extract the expected checksum from the newly generated content
   const expectedMatch = generatedContent.match(/<!-- adlc-checksum:([a-f0-9]+) -->/);
   if (!expectedMatch) return false;
 
-  // If checksums differ, the file content has changed since generation
-  // but we also need to check if the stored content (without checksum) differs
-  const existingBody = existing.replace(/<!-- adlc-checksum:[a-f0-9]+ -->\n?$/, '').trimEnd();
+  const existingBody  = existing.replace(/<!-- adlc-checksum:[a-f0-9]+ -->\n?$/, '').trimEnd();
   const generatedBody = generatedContent.replace(/<!-- adlc-checksum:[a-f0-9]+ -->\n?$/, '').trimEnd();
 
   return existingBody !== generatedBody && storedMatch[1] === expectedMatch[1];
 }
 
-/**
- * Check if generated file is up to date with current generation.
- */
 function isUpToDate(filePath, generatedContent) {
   if (!fs.existsSync(filePath)) return false;
-  const existing = fs.readFileSync(filePath, 'utf8');
-  return existing === generatedContent;
+  return fs.readFileSync(filePath, 'utf8') === generatedContent;
+}
+
+// ─── Direction Prompt ────────────────────────────────────────────────────────
+
+async function resolveDirection() {
+  // CLI flags take priority — useful for scripting/CI
+  if (process.argv.includes('--claude'))  return 'claude';
+  if (process.argv.includes('--copilot')) return 'copilot';
+  if (process.argv.includes('--both'))    return 'both';
+
+  // --check always validates both platforms without prompting (CI-friendly)
+  if (CHECK_ONLY) return 'both';
+
+  // Interactive prompt
+  const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+  return new Promise(resolve => {
+    console.log('\nSync direction:');
+    console.log('  [1] prompts/ → .claude/skills/    (Claude Code only)');
+    console.log('  [2] prompts/ → .github/agents/    (GitHub Copilot only)');
+    console.log('  [3] prompts/ → both platforms      (default)\n');
+    rl.question('Choice [1/2/3] (Enter = 3): ', answer => {
+      rl.close();
+      const choice = answer.trim();
+      if (choice === '1') resolve('claude');
+      else if (choice === '2') resolve('copilot');
+      else resolve('both');
+    });
+  });
 }
 
 // ─── Main ────────────────────────────────────────────────────────────────────
 
-if (!fs.existsSync(PROMPTS_DIR)) {
-  console.error(`❌ prompts/ directory not found at: ${PROMPTS_DIR}`);
-  process.exit(1);
-}
+async function main() {
+  if (!fs.existsSync(PROMPTS_DIR)) {
+    console.error(`❌ prompts/ directory not found at: ${PROMPTS_DIR}`);
+    process.exit(1);
+  }
 
-const promptFiles = fs.readdirSync(PROMPTS_DIR)
-  .filter(f => f.endsWith('.md'))
-  .sort();
+  const allFiles = fs.readdirSync(PROMPTS_DIR).filter(f => f.endsWith('.md')).sort();
 
-if (promptFiles.length === 0) {
-  console.error('❌ No .md files found in prompts/');
-  process.exit(1);
-}
+  // Files prefixed with _ are partials (e.g. _startup.md) — not generated as skills
+  const partialFiles = allFiles.filter(f => f.startsWith('_'));
+  const promptFiles  = allFiles.filter(f => !f.startsWith('_'));
 
-if (!CHECK_ONLY) {
-  fs.mkdirSync(CLAUDE_SKILLS_DIR, { recursive: true });
-  fs.mkdirSync(COPILOT_AGENTS_DIR, { recursive: true });
-}
+  if (promptFiles.length === 0) {
+    console.error('❌ No .md files found in prompts/');
+    process.exit(1);
+  }
 
-let hasError = false;
-let syncCount = 0;
+  // Load and concatenate all partials — prepended to every skill body
+  const startupBlock = partialFiles
+    .map(f => fs.readFileSync(path.join(PROMPTS_DIR, f), 'utf8').trimEnd())
+    .join('\n\n') + (partialFiles.length ? '\n\n' : '');
 
-for (const filename of promptFiles) {
-  const src = path.join(PROMPTS_DIR, filename);
-  const rawContent = fs.readFileSync(src, 'utf8');
-  const meta = parseMetadata(rawContent);
-  const body = stripMetadata(rawContent);
-  const skillName = path.basename(filename, '.md');
+  const direction   = await resolveDirection();
+  const syncClaude  = direction === 'claude'  || direction === 'both';
+  const syncCopilot = direction === 'copilot' || direction === 'both';
 
-  const claudeDest = path.join(CLAUDE_SKILLS_DIR, filename);
-  const copilotDest = path.join(COPILOT_AGENTS_DIR, filename);
+  console.log(`\nTarget: ${
+    syncClaude && syncCopilot ? 'Claude Code + GitHub Copilot'
+    : syncClaude  ? 'Claude Code only'
+    : 'GitHub Copilot only'
+  }\n`);
 
-  const claudeContent = generateClaudeSkill(meta, body, filename);
-  const copilotContent = generateCopilotAgent(meta, body, filename);
+  if (!CHECK_ONLY) {
+    if (syncClaude) {
+      fs.mkdirSync(CLAUDE_SKILLS_DIR, { recursive: true });
+      // Remove old flat .md files (previous format used skill-name.md instead of skill-name/SKILL.md)
+      for (const entry of fs.readdirSync(CLAUDE_SKILLS_DIR)) {
+        const entryPath = path.join(CLAUDE_SKILLS_DIR, entry);
+        if (entry.endsWith('.md') && fs.statSync(entryPath).isFile()) {
+          fs.unlinkSync(entryPath);
+        }
+      }
+    }
+    if (syncCopilot) fs.mkdirSync(COPILOT_AGENTS_DIR, { recursive: true });
+  }
+
+  let hasError  = false;
+  let syncCount = 0;
+
+  for (const filename of promptFiles) {
+    const src        = path.join(PROMPTS_DIR, filename);
+    const rawContent = fs.readFileSync(src, 'utf8');
+    const meta       = parseMetadata(rawContent);
+    const body       = stripMetadata(rawContent);
+    const skillName  = path.basename(filename, '.md');
+
+    const claudeDest  = path.join(CLAUDE_SKILLS_DIR, skillName, 'SKILL.md');
+    const copilotDest = path.join(COPILOT_AGENTS_DIR, filename);
+
+    const bodyWithStartup = startupBlock + body;
+    const claudeContent  = syncClaude  ? generateClaudeSkill(meta, bodyWithStartup, filename)  : null;
+    const copilotContent = syncCopilot ? generateCopilotAgent(meta, bodyWithStartup, filename) : null;
+
+    if (CHECK_ONLY) {
+      let allOk = true;
+      if (syncClaude) {
+        if (!isUpToDate(claudeDest, claudeContent)) {
+          console.log(`⚠  OUT OF SYNC: .claude/skills/${skillName}/SKILL.md${fs.existsSync(claudeDest) ? '' : ' (missing)'}`);
+          hasError = true; allOk = false;
+        }
+      }
+      if (syncCopilot) {
+        if (!isUpToDate(copilotDest, copilotContent)) {
+          console.log(`⚠  OUT OF SYNC: .github/agents/${filename}${fs.existsSync(copilotDest) ? '' : ' (missing)'}`);
+          hasError = true; allOk = false;
+        }
+      }
+      if (allOk) console.log(`✅ In sync:    ${skillName}`);
+    } else {
+      if (syncClaude) {
+        fs.mkdirSync(path.join(CLAUDE_SKILLS_DIR, skillName), { recursive: true });
+        if (wasManuallyModified(claudeDest, claudeContent))
+          console.warn(`⚠  WARN: .claude/skills/${skillName}/SKILL.md was manually modified — overwriting`);
+        fs.writeFileSync(claudeDest, claudeContent, 'utf8');
+      }
+      if (syncCopilot) {
+        if (wasManuallyModified(copilotDest, copilotContent))
+          console.warn(`⚠  WARN: .github/agents/${filename} was manually modified — overwriting`);
+        fs.writeFileSync(copilotDest, copilotContent, 'utf8');
+      }
+      console.log(`✅ Synced:     ${skillName}`);
+      syncCount++;
+    }
+  }
 
   if (CHECK_ONLY) {
-    const claudeOk = isUpToDate(claudeDest, claudeContent);
-    const copilotOk = isUpToDate(copilotDest, copilotContent);
-
-    if (!claudeOk) {
-      const exists = fs.existsSync(claudeDest);
-      console.log(`⚠  OUT OF SYNC: .claude/skills/${filename}${exists ? '' : ' (missing)'}`);
-      hasError = true;
-    }
-    if (!copilotOk) {
-      const exists = fs.existsSync(copilotDest);
-      console.log(`⚠  OUT OF SYNC: .github/agents/${filename}${exists ? '' : ' (missing)'}`);
-      hasError = true;
-    }
-    if (claudeOk && copilotOk) {
-      console.log(`✅ In sync:    ${skillName}`);
+    if (hasError) {
+      console.log('\nRun "node scripts/sync-skills.js" to regenerate.');
+      process.exit(1);
+    } else {
+      console.log(`\n✅ All ${promptFiles.length} skill(s) are in sync.`);
     }
   } else {
-    // Warn about manual edits before overwriting
-    if (wasManuallyModified(claudeDest, claudeContent)) {
-      console.warn(`⚠  WARN: .claude/skills/${filename} was manually modified — overwriting`);
-    }
-    if (wasManuallyModified(copilotDest, copilotContent)) {
-      console.warn(`⚠  WARN: .github/agents/${filename} was manually modified — overwriting`);
-    }
-
-    fs.writeFileSync(claudeDest, claudeContent, 'utf8');
-    fs.writeFileSync(copilotDest, copilotContent, 'utf8');
-    console.log(`✅ Synced:     ${skillName}`);
-    syncCount++;
+    const target = syncClaude && syncCopilot ? 'both platforms'
+                 : syncClaude  ? 'Claude Code'
+                 : 'GitHub Copilot';
+    console.log(`\n✅ Synced ${syncCount} skill(s) → ${target}.`);
+    if (syncClaude)  console.log(`   .claude/skills/   ← ${syncCount} dirs (SKILL.md)`);
+    if (syncCopilot) console.log(`   .github/agents/   ← ${syncCount} files`);
   }
 }
 
-if (CHECK_ONLY) {
-  if (hasError) {
-    console.log('\nRun "node scripts/sync-skills.js" to regenerate.');
-    process.exit(1);
-  } else {
-    console.log(`\n✅ All ${promptFiles.length} skills are in sync.`);
-  }
-} else {
-  console.log(`\n✅ Synced ${syncCount} skill(s).`);
-  console.log(`   .claude/skills/  ← ${syncCount} files`);
-  console.log(`   .github/agents/  ← ${syncCount} files`);
-}
+main();
