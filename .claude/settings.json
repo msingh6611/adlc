@@ -1,0 +1,20 @@
+{
+  "hooks": {
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${ADLC_ROOT:-$(git rev-parse --show-toplevel 2>/dev/null || pwd)}/reports/token-usage/track.js\""
+          }
+        ]
+      }
+    ]
+  },
+  "permissions": {
+    "deny": [
+      "Read(**/config/config.json)"
+    ]
+  }
+}

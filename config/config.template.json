@@ -1,0 +1,17 @@
+{
+  "jira": {
+    "url": "https://your-org.atlassian.net",
+    "email": "your-email@your-org.com",
+    "token": "REPLACE_WITH_JIRA_API_TOKEN"
+  },
+  "sonarqube": {
+    "url": "https://your-sonar-server.com",
+    "token": "REPLACE_WITH_SONAR_TOKEN",
+    "projectKey": "your-project-key"
+  },
+  "preferences": {
+    "defaultModel": "claude-sonnet-4-6",
+    "defaultMode": "standard",
+    "coverageThreshold": 80
+  }
+}

@@ -1,0 +1,40 @@
+# ADLC — gitignore
+
+# Secrets — NEVER commit
+config/config.json
+
+# Project-specific context (stays local per user)
+docs/project-context/*
+!docs/project-context/README.md
+
+# Token usage logs (can be large, contain session data)
+reports/token-usage/usage-log.jsonl
+reports/token-usage/report.html
+
+# Node
+node_modules/
+package-lock.json
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Editor artifacts
+.vscode/settings.json
+*.swp
+*.swo
+
+# Build outputs
+dist/
+build/
+
+# Test coverage artifacts
+coverage/
+.nyc_output/
+*.lcov
